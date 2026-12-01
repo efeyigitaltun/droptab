@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8fafc">
+  <title>DropTab · Local transfer</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="DropTab ana sayfa">
+      <span class="brand-mark" aria-hidden="true">D</span>
+      <span>DropTab</span>
+    </a>
+    <div class="topbar-actions">
+      <span class="network-badge"><span class="status-dot" aria-hidden="true"></span>Trusted local Wi-Fi · HTTP</span>
+      <button class="icon-button theme-toggle" id="theme-toggle" type="button" aria-label="Temayı değiştir / Toggle theme" title="Temayı değiştir / Toggle theme">
+        <svg class="sun-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"></path></svg>
+        <svg class="moon-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 15.2A8.5 8.5 0 0 1 8.8 3.8 8.5 8.5 0 1 0 20.2 15.2Z"></path></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="page-shell">
+    <section class="connection-banner" id="connection-banner" role="status" aria-live="assertive" hidden>
+      <div class="banner-copy">
+        <strong id="connection-title">Bağlantı kesildi · Connection lost</strong>
+        <p id="connection-detail">Telefon sunucusu durdu veya ağ bağlantısı kesildi.</p>
+      </div>
+      <button class="button button-danger button-small" id="reconnect-button" type="button">Yeniden eşleş / Pair again</button>
+    </section>
+
+    <section class="flow-screen" id="pairing-screen" aria-labelledby="pair-title">
+      <div class="eyebrow">DROPtab · LOCAL FILE BRIDGE</div>
+      <div class="pair-card surface-card">
+        <div class="section-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"></rect><path d="M9 17h6M9 7h6"></path></svg>
+        </div>
+        <h1 id="pair-title">Telefonuna bağlan</h1>
+        <p class="muted">Ekranda görünen 6 haneli PIN'i gir. Telefonunda bağlantı isteğini onaylaman gerekir.</p>
+        <p class="muted secondary-copy">Enter the 6-digit PIN shown on your phone. Approval is required on the phone.</p>
+        <form id="pair-form" autocomplete="on">
+          <label class="field-label" for="client-label">Bu tarayıcı / This browser</label>
+          <input class="text-input" id="client-label" name="client-label" type="text" maxlength="80" autocomplete="off" required>
+          <label class="field-label pin-label" for="pin-input">6 haneli PIN / 6-digit PIN</label>
+          <input class="pin-input mono" id="pin-input" name="pin" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" minlength="6" placeholder="000000" aria-describedby="pair-error" required autofocus>
+          <p class="form-error" id="pair-error" role="alert" aria-live="polite"></p>
+          <button class="button button-primary button-wide" id="pair-submit" type="submit">
+            <span>Eşleşme iste / Request pairing</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"></path></svg>
+          </button>
+        </form>
+        <p class="privacy-note">Yalnızca güvendiğin yerel Wi-Fi ağında kullan. Trafik HTTP'dir, şifreli değildir.<br>Use only on a trusted local Wi-Fi network. HTTP traffic is not encrypted.</p>
+      </div>
+    </section>
+
+    <section class="flow-screen" id="waiting-screen" aria-labelledby="waiting-title" hidden>
+      <div class="eyebrow">PAIRING REQUEST</div>
+      <div class="waiting-card surface-card">
+        <div class="spinner" aria-hidden="true"></div>
+        <h1 id="waiting-title">Telefonda onay bekleniyor</h1>
+        <p class="muted">Telefonundaki DropTab ekranında bu tarayıcı isteğini onayla.</p>
+        <p class="muted secondary-copy">Approve this browser request in DropTab on your phone.</p>
+        <p class="waiting-device" id="waiting-device"></p>
+        <p class="form-error" id="waiting-error" role="status" aria-live="polite"></p>
+        <button class="button button-secondary" id="cancel-pairing" type="button">İsteği iptal et / Cancel request</button>
+      </div>
+    </section>
+
+    <section class="workspace" id="workspace" hidden aria-label="Dosya aktarım alanı">
+      <div class="workspace-heading">
+        <div>
+          <div class="eyebrow">CONNECTED SESSION</div>
+          <h1>Dosyalarını aktar <span class="muted">/ Move files</span></h1>
+        </div>
+        <span class="session-badge"><span class="status-dot" aria-hidden="true"></span><span id="session-label"></span></span>
+      </div>
+
+      <div class="workspace-grid">
+        <section class="work-panel surface-card" aria-labelledby="upload-title">
+          <div class="panel-heading">
+            <div>
+              <div class="panel-kicker">PC → PHONE</div>
+              <h2 id="upload-title">Telefona gönder</h2>
+            </div>
+            <span class="panel-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5"></path><path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"></path></svg>
+            </span>
+          </div>
+          <p class="muted panel-description">Dosyalar seçtiğin Android depolama alanına aktarılır.</p>
+          <div class="drop-zone" id="drop-zone" role="button" tabindex="0" aria-label="Dosyaları seç veya buraya bırak">
+            <input id="file-picker" class="visually-hidden" type="file" multiple>
+            <span class="upload-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5"></path><path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"></path></svg>
+            </span>
+            <strong>Dosyaları buraya bırak / Drop files here</strong>
+            <span class="muted">veya seçmek için tıkla / or browse files</span>
+            <span class="drop-hint">Tekil dosyalar ücretsiz · Klasör aktarımı Pro gerektirir / Individual files are free · Folder upload requires Pro</span>
+          </div>
+          <div class="upload-tools">
+            <div class="entitlement-panel">
+              <p class="pro-status" id="pro-status" role="status" aria-live="polite">Pro özellik durumu kontrol ediliyor / Checking Pro access…</p>
+              <button class="text-button" id="entitlement-retry" type="button" hidden>Yeniden dene / Retry</button>
+            </div>
+            <input id="folder-picker" class="visually-hidden" type="file" multiple webkitdirectory directory>
+            <button class="button button-secondary folder-picker-button" id="folder-picker-button" type="button">Klasör seç / Choose folder</button>
+          </div>
+          <p class="feature-feedback" id="upload-feedback" role="status" aria-live="polite"></p>
+          <div class="list-heading">
+            <h3>Aktarım kuyruğu</h3>
+            <span id="transfer-count" class="count-pill">0</span>
+          </div>
+          <ul class="transfer-list" id="transfer-list" aria-live="polite"></ul>
+          <p class="empty-state" id="transfer-empty">Henüz dosya seçilmedi / No files queued.</p>
+        </section>
+
+        <div class="right-column">
+          <section class="work-panel surface-card" aria-labelledby="files-title">
+            <div class="panel-heading">
+              <div>
+                <div class="panel-kicker">PHONE → PC</div>
+                <h2 id="files-title">Paylaşılan dosyalar</h2>
+              </div>
+              <div class="panel-actions">
+                <button class="file-download zip-download" id="zip-download" type="button" hidden>Tümünü ZIP indir (Pro) / Download all as ZIP (Pro)</button>
+                <button class="icon-button refresh-button" id="refresh-files" type="button" aria-label="Dosyaları yenile / Refresh files" title="Yenile / Refresh">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"></path><path d="M6.2 9A7 7 0 0 1 18 6l2 6M4 12l2 6a7 7 0 0 0 11.8-3"></path></svg>
+                </button>
+              </div>
+            </div>
+            <p class="muted panel-description">İndirme bileti kullanılır; büyük dosyalar doğrudan diske aktarılır.</p>
+            <p class="feature-feedback" id="zip-feedback" role="status" aria-live="polite"></p>
+            <p class="form-error" id="files-error" role="status" aria-live="polite"></p>
+            <ul class="shared-file-list" id="shared-file-list" aria-live="polite"></ul>
+            <p class="empty-state" id="files-empty">Paylaşılmış dosya yok / No shared files.</p>
+          </section>
+
+          <section class="work-panel text-panel surface-card" aria-labelledby="text-title">
+            <div class="panel-heading">
+              <div>
+                <div class="panel-kicker">TEXT &amp; LINKS</div>
+                <h2 id="text-title">Yapıştır · Gönder · Kopyala</h2>
+              </div>
+              <span class="panel-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M8 4h12v14H8z"></path><path d="M4 8v12h12M11 8h6m-6 4h6"></path></svg>
+              </span>
+            </div>
+            <div class="message-list" id="message-list" aria-live="polite" aria-relevant="additions"></div>
+            <form id="text-form" class="text-form">
+              <label class="field-label" for="text-input">Metin veya bağlantı / Text or link</label>
+              <textarea class="text-input message-input" id="text-input" rows="3" maxlength="65536" placeholder="Bir mesaj veya bağlantı yaz / Paste text or a link"></textarea>
+              <div class="text-form-footer">
+                <span class="muted small-text">En fazla 64 KiB / Max 64 KiB</span>
+                <button class="button button-primary" id="send-text" type="submit">
+                  Gönder / Send
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 3-7.2 18-3.8-7.1L3 10.2 21 3Z"></path><path d="M10 14 21 3"></path></svg>
+                </button>
+              </div>
+              <p class="form-error" id="text-error" role="status" aria-live="polite"></p>
+            </form>
+            <textarea class="clipboard-fallback" id="clipboard-fallback" aria-label="Kopyalama yedek alanı / Clipboard fallback" tabindex="-1" readonly></textarea>
+            <p class="copy-hint" id="copy-hint" role="status" aria-live="polite"></p>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <footer class="page-footer">DropTab · Yerel ağ aktarımı · No cloud, no external services</footer>
+  </main>
+</body>
+</html>

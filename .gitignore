@@ -1,0 +1,21 @@
+.gradle/
+**/build/
+local.properties
+.idea/
+
+# Local signing material and large test fixtures
+*.jks
+*.keystore
+*.bin
+
+# Release output
+build/
+app/build/
+*.iml
+.DS_Store
+Thumbs.db
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
