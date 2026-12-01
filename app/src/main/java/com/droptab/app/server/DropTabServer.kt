@@ -217,7 +217,16 @@ fun Application.configureDropTabServer(
                 return@post
             }
 
-            val result = sessionManager.requestPair(request.pin, request.clientLabel)
+            val result = when {
+                request.qrPairToken != null && request.pin == null ->
+                    sessionManager.requestPairWithQrToken(request.qrPairToken, request.clientLabel)
+                request.pin != null && request.qrPairToken == null ->
+                    sessionManager.requestPair(request.pin, request.clientLabel)
+                else -> {
+                    call.respond(HttpStatusCode.BadRequest, ApiError("Specify exactly one pairing credential"))
+                    return@post
+                }
+            }
             when (result.outcome) {
                 PairRequestOutcome.PENDING_APPROVAL -> call.respond(
                     HttpStatusCode.Accepted,
@@ -229,6 +238,7 @@ fun Application.configureDropTabServer(
                 PairRequestOutcome.INVALID_PIN -> call.respond(HttpStatusCode.Unauthorized, ApiError("Invalid PIN"))
                 PairRequestOutcome.RATE_LIMITED -> call.respond(HttpStatusCode.TooManyRequests, ApiError("PIN attempts are locked"))
                 PairRequestOutcome.PIN_EXPIRED -> call.respond(HttpStatusCode.Gone, ApiError("PIN has expired"))
+                PairRequestOutcome.INVALID_QR_PAIR_TOKEN -> call.respond(HttpStatusCode.Unauthorized, ApiError("Invalid or expired QR pairing token"))
             }
         }
 
@@ -769,7 +779,8 @@ private fun requireIpPort(value: String) {
 
 @Serializable
 data class PairRequestBody(
-    val pin: String,
+    val pin: String? = null,
+    val qrPairToken: String? = null,
     val clientLabel: String,
 )
 

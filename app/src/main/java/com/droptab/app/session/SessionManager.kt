@@ -32,11 +32,17 @@ enum class PairRequestOutcome {
     INVALID_PIN,
     RATE_LIMITED,
     PIN_EXPIRED,
+    INVALID_QR_PAIR_TOKEN,
 }
 
 data class PairRequestCreation(
     val outcome: PairRequestOutcome,
     val requestId: String? = null,
+)
+
+data class PairingCredentials(
+    val pin: String,
+    val qrPairToken: String,
 )
 
 data class PendingPairRequest(
@@ -89,6 +95,7 @@ class SessionManager(
     private val secureRandom: SecureRandom = SecureRandom(),
     scope: CoroutineScope? = null,
     private val cleanupIntervalMillis: Long = DEFAULT_CLEANUP_INTERVAL_MILLIS,
+    private val qrPairTokenTtlMillis: Long = DEFAULT_QR_PAIR_TOKEN_TTL_MILLIS,
 ) : AutoCloseable {
     private val lock = Any()
     private val maintenanceScope = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -103,6 +110,7 @@ class SessionManager(
     val events: SharedFlow<SessionEvent> = mutableEvents.asSharedFlow()
 
     private var currentPin: PinRecord? = null
+    private var currentQrPairToken: QrPairTokenRecord? = null
     private val pairRequests = mutableMapOf<String, PairRequestRecord>()
     private val sessions = mutableMapOf<String, SessionRecord>()
     private val sessionIdByTokenDigest = mutableMapOf<String, String>()
@@ -112,6 +120,7 @@ class SessionManager(
 
     init {
         require(pinTtlMillis > 0) { "PIN TTL must be positive" }
+        require(qrPairTokenTtlMillis > 0) { "QR pair token TTL must be positive" }
         require(idleTimeoutMillis > 0) { "Idle timeout must be positive" }
         require(webSocketTicketTtlMillis > 0) { "WebSocket ticket TTL must be positive" }
         require(downloadTicketTtlMillis > 0) { "Download ticket TTL must be positive" }
@@ -125,12 +134,21 @@ class SessionManager(
         }
     }
 
-    /** Creates the six-digit PIN shown by the phone UI. */
-    fun generatePin(): String = synchronized(lock) {
+    /** Creates the PIN and its short-lived, one-use QR pairing alternative. */
+    fun generatePairingCredentials(): PairingCredentials = synchronized(lock) {
+        val now = nowMillis()
         val pin = secureRandom.nextInt(PIN_RANGE).toString().padStart(PIN_LENGTH, '0')
-        currentPin = PinRecord(pin = pin, expiresAtMillis = nowMillis() + pinTtlMillis)
-        pin
+        val qrPairToken = randomToken(QR_PAIR_TOKEN_BYTES)
+        currentPin = PinRecord(pin = pin, expiresAtMillis = now + pinTtlMillis)
+        currentQrPairToken = QrPairTokenRecord(
+            tokenDigest = digest(qrPairToken),
+            expiresAtMillis = now + qrPairTokenTtlMillis,
+        )
+        PairingCredentials(pin, qrPairToken)
     }
+
+    /** Creates the six-digit PIN shown by the phone UI. */
+    fun generatePin(): String = generatePairingCredentials().pin
 
     /** Exposes the currently displayed PIN to trusted in-process UI only. */
     fun currentPin(): String? = synchronized(lock) {
@@ -161,23 +179,49 @@ class SessionManager(
                 }
                 else -> {
                     currentPin = null
-                    val requestId = UUID.randomUUID().toString()
-                    val safeLabel = clientLabel
-                        .filterNot(Char::isISOControl)
-                        .take(MAX_CLIENT_LABEL_LENGTH)
-                        .ifBlank { "Browser" }
-                    pairRequests[requestId] = PairRequestRecord(
-                        requestId = requestId,
-                        clientLabel = safeLabel,
-                        expiresAtMillis = now + pinTtlMillis,
-                    )
-                    publishPendingRequestsLocked()
-                    PairRequestCreation(PairRequestOutcome.PENDING_APPROVAL, requestId)
+                    currentQrPairToken = null
+                    createPendingPairRequestLocked(now, clientLabel)
                 }
             }
         }
         invokeClosers(callbacks)
         return result
+    }
+
+    /** Consumes the QR credential and creates the same approval-gated request as PIN pairing. */
+    fun requestPairWithQrToken(qrPairToken: String, clientLabel: String): PairRequestCreation {
+        val callbacks = mutableListOf<() -> Unit>()
+        val result = synchronized(lock) {
+            val now = nowMillis()
+            callbacks += pruneExpiredStateLocked(now)
+            val activeToken = currentQrPairToken
+            if (activeToken == null || qrPairToken.length > MAX_QR_PAIR_TOKEN_LENGTH ||
+                !constantTimeEquals(activeToken.tokenDigest, digest(qrPairToken))
+            ) {
+                PairRequestCreation(PairRequestOutcome.INVALID_QR_PAIR_TOKEN)
+            } else {
+                currentQrPairToken = null
+                currentPin = null
+                createPendingPairRequestLocked(now, clientLabel)
+            }
+        }
+        invokeClosers(callbacks)
+        return result
+    }
+
+    private fun createPendingPairRequestLocked(now: Long, clientLabel: String): PairRequestCreation {
+        val requestId = UUID.randomUUID().toString()
+        val safeLabel = clientLabel
+            .filterNot(Char::isISOControl)
+            .take(MAX_CLIENT_LABEL_LENGTH)
+            .ifBlank { "Browser" }
+        pairRequests[requestId] = PairRequestRecord(
+            requestId = requestId,
+            clientLabel = safeLabel,
+            expiresAtMillis = now + pinTtlMillis,
+        )
+        publishPendingRequestsLocked()
+        return PairRequestCreation(PairRequestOutcome.PENDING_APPROVAL, requestId)
     }
 
     /** Approves a pending browser request and creates its high-entropy session token. */
@@ -463,6 +507,7 @@ class SessionManager(
         val callbacks = synchronized(lock) {
             val allClosers = connectionClosers.values.flatten().map { it.close }
             currentPin = null
+            currentQrPairToken = null
             pairRequests.clear()
             sessions.keys.toList().forEach { mutableEvents.tryEmit(SessionEvent.SessionRevoked(it)) }
             sessions.clear()
@@ -489,6 +534,7 @@ class SessionManager(
 
     private fun pruneExpiredStateLocked(now: Long): List<() -> Unit> {
         if (currentPin?.expiresAtMillis?.let { it <= now } == true) currentPin = null
+        if (currentQrPairToken?.expiresAtMillis?.let { it <= now } == true) currentQrPairToken = null
 
         pairRequests.entries.removeAll { (_, request) ->
             if (request.state == PairRequestState.PENDING_APPROVAL && request.expiresAtMillis <= now) {
@@ -558,6 +604,11 @@ class SessionManager(
         var locked: Boolean = false,
     )
 
+    private data class QrPairTokenRecord(
+        val tokenDigest: String,
+        val expiresAtMillis: Long,
+    )
+
     private data class PairRequestRecord(
         val requestId: String,
         val clientLabel: String,
@@ -589,6 +640,7 @@ class SessionManager(
 
     companion object {
         const val DEFAULT_PIN_TTL_MILLIS = 3 * 60 * 1000L
+        const val DEFAULT_QR_PAIR_TOKEN_TTL_MILLIS = 60 * 1000L
         const val DEFAULT_IDLE_TIMEOUT_MILLIS = 20 * 60 * 1000L
         const val DEFAULT_WEBSOCKET_TICKET_TTL_MILLIS = 30 * 1000L
         const val DEFAULT_DOWNLOAD_TICKET_TTL_MILLIS = 30 * 1000L
@@ -597,11 +649,13 @@ class SessionManager(
         const val SESSION_TOKEN_BYTES = 32
         const val WEBSOCKET_TICKET_BYTES = 32
         const val DOWNLOAD_TICKET_BYTES = 32
+        const val QR_PAIR_TOKEN_BYTES = 32
         const val MAX_TEXT_MESSAGE_BYTES = 64 * 1024
         private const val SESSION_EVENT_BUFFER_CAPACITY = 128
         private const val PIN_RANGE = 1_000_000
         private const val PIN_LENGTH = 6
         private const val MAX_CLIENT_LABEL_LENGTH = 80
+        private const val MAX_QR_PAIR_TOKEN_LENGTH = 128
         private const val PAIR_REQUEST_RETENTION_MILLIS = 5 * 60 * 1000L
     }
 }

@@ -1,6 +1,11 @@
 (() => {
   "use strict";
 
+  const qrPairToken = new URLSearchParams(window.location.hash.slice(1)).get("pair");
+  if (window.location.hash) {
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+  }
+
   const byId = (id) => document.getElementById(id);
   const state = {
     token: null,
@@ -112,25 +117,42 @@
     pinInput.focus();
   }
 
-  function pairingFailureMessage(status) {
+  function pairingFailureMessage(status, isQrPairing = false) {
     if (status === 429) return "Çok fazla deneme yapıldı. Telefonda yeni PIN oluşturup tekrar dene. / Too many attempts. Generate a new PIN on your phone.";
+    if (status === 401 && isQrPairing) return "QR eşleştirme bağlantısı kullanılmış veya süresi dolmuş. PIN’i elle girip tekrar dene. / This QR pairing link was used or expired. Enter the PIN manually and retry.";
     if (status === 401) return "PIN hatalı. Kontrol edip yeniden dene. / The PIN is incorrect. Check it and try again.";
     if (status === 410) return "PIN'in süresi doldu. Telefonda yeni PIN oluştur. / The PIN expired. Generate a new one on your phone.";
     return "Eşleşme isteği başarısız oldu. / Pairing request failed.";
   }
 
-  async function requestPairing(pin, label) {
+  async function requestPairing(pin, label, qrToken = null) {
+    const body = { clientLabel: label };
+    if (qrToken) body.qrPairToken = qrToken;
+    else body.pin = pin;
     const response = await fetch("/api/pair/request", {
       method: "POST",
       cache: "no-store",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pin, clientLabel: label }),
+      body: JSON.stringify(body),
     });
-    const body = await readJson(response);
+    const responseBody = await readJson(response);
     if (response.status !== 202) {
-      throw new Error(pairingFailureMessage(response.status));
+      throw new Error(pairingFailureMessage(response.status, Boolean(qrToken)));
     }
-    return body.requestId;
+    if (typeof responseBody.requestId !== "string" || !responseBody.requestId) {
+      throw new Error("Eşleşme isteği kimliği alınamadı. / Pairing request ID unavailable.");
+    }
+    return responseBody.requestId;
+  }
+
+  async function beginPairing(label, { pin = null, qrPairToken: qrToken = null } = {}) {
+    state.cancelPairing = false;
+    const requestId = await requestPairing(pin, label, qrToken);
+    state.pairRequestId = requestId;
+    byId("waiting-device").textContent = label;
+    waitingError.textContent = "";
+    showScreen("waiting");
+    await pollPairing(requestId);
   }
 
   function sleep(milliseconds) {
@@ -195,13 +217,7 @@
     const submit = byId("pair-submit");
     submit.disabled = true;
     try {
-      const requestId = await requestPairing(pin, label);
-      state.pairRequestId = requestId;
-      state.cancelPairing = false;
-      byId("waiting-device").textContent = label;
-      waitingError.textContent = "";
-      showScreen("waiting");
-      await pollPairing(requestId);
+      await beginPairing(label, { pin });
     } catch (error) {
       setPairError(error instanceof Error ? error.message : "Ağ hatası. / Network error.");
     } finally {
@@ -746,6 +762,53 @@
     setUploadFeedback("");
   }
 
+  function clipboardTimestamp(date) {
+    const pad = (value) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+  }
+
+  function clipboardFileName(file, timestamp, index, total) {
+    const mimeType = (file.type || "").toLowerCase().split(";")[0];
+    const mimeExtensions = {
+      "image/jpeg": "jpg",
+      "image/svg+xml": "svg",
+      "image/tiff": "tif",
+    };
+    const mimeSubtype = mimeType.split("/")[1] || "";
+    const originalExtension = (file.name || "").split(".").pop();
+    const extension = mimeExtensions[mimeType] ||
+      (/^[a-z0-9]+$/.test(mimeSubtype) ? mimeSubtype : "") ||
+      (/^[a-z0-9]{1,10}$/i.test(originalExtension) && originalExtension !== file.name ? originalExtension.toLowerCase() : "bin");
+    const suffix = total > 1 ? `-${index + 1}` : "";
+    return `clipboard-${timestamp}${suffix}.${extension}`;
+  }
+
+  document.addEventListener("paste", (event) => {
+    if (workspace.hidden) return;
+    const activeElement = document.activeElement;
+    if (activeElement && (
+      activeElement.isContentEditable ||
+      activeElement.tagName === "INPUT" ||
+      activeElement.tagName === "TEXTAREA"
+    )) return;
+
+    const items = Array.from(event.clipboardData?.items || []);
+    const files = items
+      .filter((item) => item.kind === "file" || item.type.toLowerCase().startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter(Boolean);
+    if (!files.length) return;
+
+    event.preventDefault();
+    const timestamp = clipboardTimestamp(new Date());
+    const namedFiles = files.map((file, index) => new File(
+      [file],
+      clipboardFileName(file, timestamp, index, files.length),
+      { type: file.type, lastModified: Date.now() },
+    ));
+    acceptFiles(namedFiles);
+  });
+
   function acceptFolderFiles(files) {
     if (!state.connected || !state.token) {
       setUploadFeedback("Telefon bağlantısı yok. Yeniden eşleşip tekrar dene. / Not connected to the phone. Pair again and retry.");
@@ -932,5 +995,12 @@
   byId("send-text").disabled = true;
   updateFeatureControls();
   showScreen("pairing");
-  window.setTimeout(() => pinInput.focus(), 0);
+  if (qrPairToken) {
+    void beginPairing(clientLabelInput.value, { qrPairToken }).catch((error) => {
+      setPairError(error instanceof Error ? error.message : "Ağ hatası. / Network error.");
+      pinInput.focus();
+    });
+  } else {
+    window.setTimeout(() => pinInput.focus(), 0);
+  }
 })();

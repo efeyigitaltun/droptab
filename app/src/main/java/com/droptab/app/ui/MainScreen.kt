@@ -401,9 +401,10 @@ private fun ConnectionCard(
             }
             if (serviceState is ServiceState.Running) {
                 val url = "http://${serviceState.ip}:${serviceState.port}"
+                val qrUrl = "$url/#pair=${serviceState.qrPairToken}"
                 Text("Bilgisayarınızda açın", style = MaterialTheme.typography.titleSmall)
                 Text(url, style = NumericStyle, color = MaterialTheme.colorScheme.primary)
-                QrCodeImage(url, Modifier.align(Alignment.CenterHorizontally))
+                QrCodeImage(qrUrl, Modifier.align(Alignment.CenterHorizontally))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,

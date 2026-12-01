@@ -456,6 +456,33 @@ class DropTabSecurityTest {
         assertTrue(secondJson["tokenDelivered"]!!.jsonPrimitive.content.toBoolean())
     }
 
+    @Test
+    fun qrPairTokenExpiresIsSingleUseAndStillRequiresPhoneApproval() = testApplication {
+        val clock = MutableClock()
+        val manager = newManager(clock = clock)
+        application { configureDropTabServer(manager, setOf(ALLOWED_HOST)) }
+
+        val expiredCredentials = manager.generatePairingCredentials()
+        clock.advance(SessionManager.DEFAULT_QR_PAIR_TOKEN_TTL_MILLIS)
+        val expiredResponse = postQrPairRequest(client, expiredCredentials.qrPairToken)
+        assertEquals(HttpStatusCode.Unauthorized, expiredResponse.status)
+
+        val credentials = manager.generatePairingCredentials()
+        val pairingResponse = postQrPairRequest(client, credentials.qrPairToken)
+        assertEquals(HttpStatusCode.Accepted, pairingResponse.status)
+        val requestId = json(pairingResponse.bodyAsText())["requestId"]!!.jsonPrimitive.content
+        assertTrue(manager.activeSessions.value.isEmpty())
+
+        val pendingStatus = client.get("/api/pair/status/$requestId") { localHeaders() }
+        assertEquals(PairRequestState.PENDING_APPROVAL.name, json(pendingStatus.bodyAsText())["state"]!!.jsonPrimitive.content)
+        val replayResponse = postQrPairRequest(client, credentials.qrPairToken)
+        assertEquals(HttpStatusCode.Unauthorized, replayResponse.status)
+
+        assertTrue(manager.approve(requestId))
+        val approvedStatus = client.get("/api/pair/status/$requestId") { localHeaders() }
+        assertNotNull(json(approvedStatus.bodyAsText())["token"])
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun backgroundCleanupExpiresIdleSessionsWithoutARequest() = runTest {
@@ -531,6 +558,12 @@ class DropTabSecurityTest {
         localHeaders()
         contentType(ContentType.Application.Json)
         setBody("""{"pin":"$pin","clientLabel":"Security test"}""")
+    }
+
+    private suspend fun postQrPairRequest(client: HttpClient, token: String) = client.post("/api/pair/request") {
+        localHeaders()
+        contentType(ContentType.Application.Json)
+        setBody("""{"qrPairToken":"$token","clientLabel":"QR browser"}""")
     }
 
     private fun HttpRequestBuilder.localHeaders(

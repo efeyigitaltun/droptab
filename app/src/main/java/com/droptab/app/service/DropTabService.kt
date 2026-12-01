@@ -61,6 +61,7 @@ sealed interface ServiceState {
         val pin: String,
         val activeSessions: Int,
         val transfers: List<TransferProgress>,
+        val qrPairToken: String = "",
     ) : ServiceState
     data class Error(val message: String) : ServiceState
 }
@@ -197,14 +198,28 @@ class DropTabService : Service() {
             withContext(Dispatchers.IO) { newServer.start(wait = false) }
             if (shuttingDown.get()) return
 
-            val pin = sessions.generatePin()
-            val running = ServiceState.Running(ip, SERVER_PORT, pin, sessions.activeSessions.value.size, newServer.transferProgress.value)
+            val credentials = sessions.generatePairingCredentials()
+            val running = ServiceState.Running(
+                ip = ip,
+                port = SERVER_PORT,
+                pin = credentials.pin,
+                activeSessions = sessions.activeSessions.value.size,
+                transfers = newServer.transferProgress.value,
+                qrPairToken = credentials.qrPairToken,
+            )
             mutableState.value = running
             monitorJob?.cancel()
             monitorJob = serviceScope.launch {
                 combine(sessions.activeSessions, newServer.transferProgress) { active, transfers ->
-                    val currentPin = (mutableState.value as? ServiceState.Running)?.pin ?: pin
-                    ServiceState.Running(ip, SERVER_PORT, currentPin, active.size, transfers)
+                    val currentState = mutableState.value as? ServiceState.Running
+                    ServiceState.Running(
+                        ip = ip,
+                        port = SERVER_PORT,
+                        pin = currentState?.pin ?: credentials.pin,
+                        activeSessions = active.size,
+                        transfers = transfers,
+                        qrPairToken = currentState?.qrPairToken ?: credentials.qrPairToken,
+                    )
                 }.collect { nextState ->
                     mutableState.value = nextState
                     refreshNotification(nextState)
@@ -362,9 +377,9 @@ class DropTabService : Service() {
     }
 
     private fun refreshPin() {
-        val pin = sessionManager?.generatePin() ?: return
+        val credentials = sessionManager?.generatePairingCredentials() ?: return
         val current = mutableState.value as? ServiceState.Running ?: return
-        val updated = current.copy(pin = pin)
+        val updated = current.copy(pin = credentials.pin, qrPairToken = credentials.qrPairToken)
         mutableState.value = updated
         refreshNotification(updated)
     }
