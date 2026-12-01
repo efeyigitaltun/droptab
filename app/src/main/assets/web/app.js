@@ -17,6 +17,8 @@
     connected: false,
     isPro: null,
     transfers: new Set(),
+    lastSentPin: "",
+    pairRequestInFlight: false,
   };
 
   const pairingScreen = byId("pairing-screen");
@@ -31,6 +33,7 @@
   const folderPicker = byId("folder-picker");
   const folderPickerButton = byId("folder-picker-button");
   const dropZone = byId("drop-zone");
+  const STORED_SESSION_KEY = "droptab-session-token";
 
   function showScreen(screen) {
     pairingScreen.hidden = screen !== "pairing";
@@ -40,6 +43,30 @@
 
   function readJson(response) {
     return response.json().catch(() => ({}));
+  }
+
+  function readStoredSessionToken() {
+    try {
+      return window.localStorage.getItem(STORED_SESSION_KEY);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function storeSessionToken(token) {
+    try {
+      window.localStorage.setItem(STORED_SESSION_KEY, token);
+    } catch (_) {
+      // Keep the in-memory session usable when browser storage is unavailable.
+    }
+  }
+
+  function clearStoredSessionToken() {
+    try {
+      window.localStorage.removeItem(STORED_SESSION_KEY);
+    } catch (_) {
+      // Storage may be disabled by browser policy.
+    }
   }
 
   function formatBytes(value) {
@@ -97,6 +124,8 @@
   }
 
   function returnToPairing() {
+    clearStoredSessionToken();
+    state.lastSentPin = "";
     state.intentionalSocketClose = true;
     if (state.socket) state.socket.close();
     state.socket = null;
@@ -115,6 +144,14 @@
     setPairError("");
     showScreen("pairing");
     pinInput.focus();
+  }
+
+  function handleSessionInvalid(status, message, expectedToken = state.token) {
+    if (status !== 401 && status !== 403) return false;
+    if (expectedToken !== state.token) return true;
+    returnToPairing();
+    setPairError(message || "Oturum sona erdi; yeniden eşleş. / Session expired; pair again.");
+    return true;
   }
 
   function pairingFailureMessage(status, isQrPairing = false) {
@@ -182,6 +219,7 @@
           return;
         }
         state.token = body.token;
+        storeSessionToken(body.token);
         state.sessionLabel = clientLabelInput.value.trim() || "Browser";
         state.pairRequestId = null;
         await enterWorkspace();
@@ -198,9 +236,7 @@
     }
   }
 
-  byId("pair-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    setPairError("");
+  async function submitPin() {
     const pin = pinInput.value.trim();
     const label = clientLabelInput.value.trim();
     if (!/^\d{6}$/.test(pin)) {
@@ -213,16 +249,34 @@
       clientLabelInput.focus();
       return;
     }
+    if (state.pairRequestInFlight || state.lastSentPin === pin) return;
 
+    state.lastSentPin = pin;
+    state.pairRequestInFlight = true;
     const submit = byId("pair-submit");
     submit.disabled = true;
+    setPairError("");
     try {
       await beginPairing(label, { pin });
     } catch (error) {
       setPairError(error instanceof Error ? error.message : "Ağ hatası. / Network error.");
     } finally {
+      state.pairRequestInFlight = false;
       submit.disabled = false;
     }
+  }
+
+  pinInput.addEventListener("input", () => {
+    const digits = pinInput.value.replace(/\D/g, "").slice(0, 6);
+    if (pinInput.value !== digits) pinInput.value = digits;
+    if (digits.length === 6 && digits !== state.lastSentPin && !state.pairRequestInFlight) {
+      void submitPin();
+    }
+  });
+
+  byId("pair-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    void submitPin();
   });
 
   byId("cancel-pairing").addEventListener("click", async () => {
@@ -248,10 +302,7 @@
         headers: { Authorization: `Bearer ${token}` },
       });
       if (state.token !== token) return;
-      if (response.status === 401) {
-        setDisconnected("Oturum sona erdi · Session expired", "Pro özelliklerini doğrulamak için yeniden eşleş. / Pair again to verify Pro features.");
-        return;
-      }
+      if (handleSessionInvalid(response.status, "Oturum sona erdi; yeniden eşleş. / Session expired; pair again.", token)) return;
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const body = await readJson(response);
       if (typeof body.isPro !== "boolean") throw new Error("Invalid entitlement response");
@@ -281,20 +332,25 @@
   }
 
   async function connectWebSocket() {
-    if (!state.token) return;
+    const token = state.token;
+    if (!token) return;
     let ticketResponse;
     try {
       ticketResponse = await fetch("/api/ws-ticket", {
         method: "POST",
         cache: "no-store",
-        headers: { Authorization: `Bearer ${state.token}` },
+        headers: { Authorization: `Bearer ${token}` },
       });
     } catch (_) {
+      if (state.token !== token) return;
       setDisconnected("Bağlantı kurulamadı · Could not connect", "Telefona ulaşılamıyor. Sunucunun açık olduğundan emin ol ve yeniden eşleş. / Phone unavailable. Check that the server is running and pair again.");
       return;
     }
+    if (state.token !== token) return;
     if (!ticketResponse.ok) {
-      setDisconnected("Oturum sona erdi · Session expired", "Telefon sunucusu oturumu kapattı. Yeniden eşleşmen gerekiyor. / The phone ended this session. Pair again.");
+      if (!handleSessionInvalid(ticketResponse.status, undefined, token)) {
+        setDisconnected("Bağlantı kurulamadı · Could not connect", "WebSocket bileti alınamadı (HTTP " + ticketResponse.status + "). / Could not get a WebSocket ticket.");
+      }
       return;
     }
     const ticketBody = await readJson(ticketResponse);
@@ -452,10 +508,7 @@
       return;
     }
     if (state.token !== token) return;
-    if (response.status === 401) {
-      setDisconnected("Oturum sona erdi · Session expired", "Dosyaları görmek için yeniden eşleş. / Pair again to view shared files.");
-      return;
-    }
+    if (handleSessionInvalid(response.status, "Dosyaları görmek için yeniden eşleş. / Pair again to view shared files.", token)) return;
     if (!response.ok) {
       byId("files-error").textContent = `Paylaşılan dosyalar alınamadı (HTTP ${response.status}). / Could not load shared files (HTTP ${response.status}).`;
       return;
@@ -509,11 +562,8 @@
       });
       const body = await readJson(response);
       if (state.token !== token) return;
-      if (response.status === 401) {
-        setDisconnected("Oturum sona erdi · Session expired", "ZIP indirmek için yeniden eşleş. / Pair again to download the ZIP.");
-        return;
-      }
-      if (response.status === 402 || response.status === 403) {
+      if (handleSessionInvalid(response.status, "ZIP indirmek için yeniden eşleş. / Pair again to download the ZIP.", token)) return;
+      if (response.status === 402) {
         state.isPro = false;
         byId("pro-status").textContent = "ZIP indirme Pro gerektirir. DropTab telefon uygulamasından yükselt; tarayıcıda satın alma yapılamaz. / ZIP downloads require Pro. Upgrade in the DropTab phone app; browser purchases are unavailable.";
         feedback.textContent = byId("pro-status").textContent;
@@ -542,7 +592,8 @@
   byId("zip-download").addEventListener("click", downloadZip);
 
   async function downloadFile(file, button) {
-    if (!state.token) return;
+    const token = state.token;
+    if (!token) return;
     button.disabled = true;
     const lockStartedAt = performance.now();
     const originalText = button.textContent;
@@ -551,17 +602,13 @@
       const response = await fetch(`/api/files/${encodeURIComponent(file.fileId)}/download-ticket`, {
         method: "POST",
         cache: "no-store",
-        headers: { Authorization: `Bearer ${state.token}` },
+        headers: { Authorization: `Bearer ${token}` },
       });
       const body = await readJson(response);
-      if (response.status === 401) {
-        setDisconnected("Oturum sona erdi · Session expired", "Yeniden eşleşmen gerekiyor. / Please pair again.");
-        return;
-      }
+      if (state.token !== token) return;
+      if (handleSessionInvalid(response.status, "Yeniden eşleşmen gerekiyor. / Please pair again.", token)) return;
       if (!response.ok || typeof body.ticket !== "string") {
-        button.textContent = response.status === 403
-          ? "Erişim reddedildi / Access denied"
-          : "İndirme başlatılamadı / Download failed";
+        button.textContent = "İndirme başlatılamadı / Download failed";
         return;
       }
       const url = new URL(`/api/files/${encodeURIComponent(file.fileId)}`, window.location.origin);
@@ -647,7 +694,8 @@
   }
 
   function startUpload(transfer) {
-    if (!state.token || !state.connected) {
+    const token = state.token;
+    if (!token || !state.connected) {
       transfer.status.className = "transfer-status error";
       transfer.status.textContent = "Bağlantı yok. Yeniden eşleş. / Not connected. Pair again.";
       setTransferAction(transfer, "Yeniden dene / Retry", () => startUpload(transfer), false);
@@ -666,7 +714,7 @@
     transfer.xhr = xhr;
     try {
       xhr.open("POST", "/api/files/upload", true);
-      xhr.setRequestHeader("Authorization", `Bearer ${state.token}`);
+      xhr.setRequestHeader("Authorization", `Bearer ${token}`);
       xhr.setRequestHeader("X-File-Name", encodeURIComponent(transfer.file.name || "unnamed_file"));
       if (transfer.relativePath) xhr.setRequestHeader("X-File-Path", encodeURIComponent(transfer.relativePath));
       xhr.setRequestHeader("Content-Type", "application/octet-stream");
@@ -704,7 +752,7 @@
       const message = transferError(xhr.status, false);
       transfer.status.className = "transfer-status error";
       transfer.status.textContent = message;
-      if (xhr.status === 401) setDisconnected("Oturum kapandı · Session closed", "Yeniden eşleşmen gerekiyor. / You need to pair again.");
+      handleSessionInvalid(xhr.status, "Oturum kapandı; yeniden eşleşmen gerekiyor. / Session ended; pair again.", token);
       setTransferAction(transfer, "Yeniden dene / Retry", () => startUpload(transfer), false);
     });
 
@@ -991,16 +1039,47 @@
     window.localStorage.setItem("droptab-theme", next);
   });
 
-  clientLabelInput.value = browserLabel();
-  byId("send-text").disabled = true;
-  updateFeatureControls();
-  showScreen("pairing");
-  if (qrPairToken) {
-    void beginPairing(clientLabelInput.value, { qrPairToken }).catch((error) => {
-      setPairError(error instanceof Error ? error.message : "Ağ hatası. / Network error.");
-      pinInput.focus();
-    });
-  } else {
-    window.setTimeout(() => pinInput.focus(), 0);
+  async function initializeSession() {
+    clientLabelInput.value = browserLabel();
+    byId("send-text").disabled = true;
+    updateFeatureControls();
+    showScreen("pairing");
+
+    if (!qrPairToken) {
+      const storedToken = readStoredSessionToken();
+      if (storedToken) {
+        state.token = storedToken;
+        try {
+          const response = await fetch("/api/session/me", {
+            cache: "no-store",
+            headers: { Authorization: `Bearer ${storedToken}` },
+          });
+          if (handleSessionInvalid(response.status, "Kaydedilmiş oturum sona erdi; yeniden eşleş. / Saved session expired; pair again.")) return;
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const body = await readJson(response);
+          state.sessionLabel = typeof body.clientLabel === "string" && body.clientLabel
+            ? body.clientLabel
+            : browserLabel();
+          await enterWorkspace();
+          return;
+        } catch (_) {
+          if (state.token === storedToken) state.token = null;
+          setPairError("Kaydedilmiş oturum doğrulanamadı. Telefon sunucusunu kontrol et veya PIN ile eşleş. / Could not verify the saved session. Check the phone server or pair with a PIN.");
+          pinInput.focus();
+          return;
+        }
+      }
+    }
+
+    if (qrPairToken) {
+      void beginPairing(clientLabelInput.value, { qrPairToken }).catch((error) => {
+        setPairError(error instanceof Error ? error.message : "Ağ hatası. / Network error.");
+        pinInput.focus();
+      });
+    } else {
+      window.setTimeout(() => pinInput.focus(), 0);
+    }
   }
+
+  void initializeSession();
 })();

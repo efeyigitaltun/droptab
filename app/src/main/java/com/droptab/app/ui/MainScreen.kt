@@ -403,7 +403,12 @@ private fun ConnectionCard(
                 val url = "http://${serviceState.ip}:${serviceState.port}"
                 val qrUrl = "$url/#pair=${serviceState.qrPairToken}"
                 Text("Bilgisayarınızda açın", style = MaterialTheme.typography.titleSmall)
-                Text(url, style = NumericStyle, color = MaterialTheme.colorScheme.primary)
+                Text("Yerel IP", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                CopyableUrlRow(url)
+                if (serviceState.mdnsAvailable) {
+                    Text("mDNS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    CopyableUrlRow("http://droptab.local:${serviceState.port}")
+                }
                 QrCodeImage(qrUrl, Modifier.align(Alignment.CenterHorizontally))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -417,6 +422,32 @@ private fun ConnectionCard(
                     OutlinedButton(onClick = onRefreshPin, modifier = Modifier.height(48.dp)) { Text("Yeni PIN") }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CopyableUrlRow(url: String) {
+    val context = LocalContext.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            url,
+            modifier = Modifier.weight(1f),
+            style = NumericStyle,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        TextButton(
+            onClick = {
+                context.getSystemService(android.content.ClipboardManager::class.java)
+                    ?.setPrimaryClip(android.content.ClipData.newPlainText("DropTab URL", url))
+            },
+            modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+            Text("Kopyala")
         }
     }
 }

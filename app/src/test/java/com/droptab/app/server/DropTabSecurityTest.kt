@@ -83,6 +83,27 @@ class DropTabSecurityTest {
         }
     }
 
+    @Test
+    fun droptabLocalHostAndOriginAreAllowedButUnknownNamesAreRejected() = testApplication {
+        val provider = WebAssetProvider { path -> ByteArrayInputStream("asset:$path".toByteArray()) }
+        val manager = newManager()
+        application {
+            configureDropTabServer(
+                sessionManager = manager,
+                allowedHostPorts = setOf(ALLOWED_HOST, MDNS_HOST),
+                webAssetProvider = provider,
+            )
+        }
+
+        val accepted = client.get("/") { localHeaders(host = MDNS_HOST, origin = MDNS_ORIGIN) }
+        val unknownHost = client.get("/") { localHeaders(host = "fake.local:8080", origin = MDNS_ORIGIN) }
+        val unknownOrigin = client.get("/") { localHeaders(host = MDNS_HOST, origin = "http://fake.local:8080") }
+
+        assertEquals(HttpStatusCode.OK, accepted.status)
+        assertEquals(HttpStatusCode.Forbidden, unknownHost.status)
+        assertEquals(HttpStatusCode.Forbidden, unknownOrigin.status)
+    }
+
     @AfterEach
     fun closeManagers() {
         managers.forEach(SessionManager::close)
@@ -618,5 +639,7 @@ class DropTabSecurityTest {
     companion object {
         private const val ALLOWED_HOST = "127.0.0.1:8080"
         private const val ALLOWED_ORIGIN = "http://127.0.0.1:8080"
+        private const val MDNS_HOST = "droptab.local:8080"
+        private const val MDNS_ORIGIN = "http://droptab.local:8080"
     }
 }

@@ -150,7 +150,7 @@ fun Application.configureDropTabServer(
     isProEntitled: () -> Boolean = { false },
 ) {
     require(allowedHostPorts.isNotEmpty()) { "At least one allowed local IP:port is required" }
-    allowedHostPorts.forEach(::requireIpPort)
+    allowedHostPorts.forEach(::requireAllowedHostPort)
     val normalizedHostPorts = allowedHostPorts.map(String::lowercase).toSet()
 
     install(ContentNegotiation) {
@@ -760,7 +760,7 @@ private const val ZIP_STREAM_BUFFER_SIZE = 64 * 1024
 private val INSUFFICIENT_STORAGE = HttpStatusCode(507, "Insufficient Storage")
 private val UNPROCESSABLE_ENTITY = HttpStatusCode(422, "Unprocessable Entity")
 
-private fun requireIpPort(value: String) {
+private fun requireAllowedHostPort(value: String) {
     val separator = value.lastIndexOf(':')
     require(separator > 0) { "Allowed host must be an IP:port pair: $value" }
     val host = value.substring(0, separator)
@@ -774,7 +774,10 @@ private fun requireIpPort(value: String) {
     val isIpv6 = host.startsWith('[') && host.endsWith(']') &&
         host.substring(1, host.length - 1).contains(':') &&
         host.substring(1, host.length - 1).all { it.isDigit() || it.lowercaseChar() in 'a'..'f' || it == ':' || it == '.' }
-    require(isIpv4 || isIpv6) { "Allowed host must be a numeric local IP address: $value" }
+    val isDropTabLocal = host.equals("droptab.local", ignoreCase = true)
+    require(isIpv4 || isIpv6 || isDropTabLocal) {
+        "Allowed host must be a local IP address or droptab.local: $value"
+    }
 }
 
 @Serializable

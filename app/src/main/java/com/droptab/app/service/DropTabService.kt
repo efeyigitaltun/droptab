@@ -18,6 +18,7 @@ import com.droptab.app.DropTabApp
 import com.droptab.app.billing.ProEntitlementState
 import com.droptab.app.network.LocalNetworkResolver
 import com.droptab.app.network.LocalNetworkStatus
+import com.droptab.app.network.MdnsServiceAdvertiser
 import com.droptab.app.server.DropTabServer
 import com.droptab.app.server.WebAssetProvider
 import com.droptab.app.session.ActiveSession
@@ -62,6 +63,7 @@ sealed interface ServiceState {
         val activeSessions: Int,
         val transfers: List<TransferProgress>,
         val qrPairToken: String = "",
+        val mdnsAvailable: Boolean = false,
     ) : ServiceState
     data class Error(val message: String) : ServiceState
 }
@@ -86,6 +88,7 @@ class DropTabService : Service() {
     private var sharedFileRegistry: SharedFileRegistry? = null
     private var sessionEventsJob: Job? = null
     private var server: DropTabServer? = null
+    private var mdnsAdvertiser: MdnsServiceAdvertiser? = null
     private var foregroundStarted = false
     private val shuttingDown = AtomicBoolean(false)
     private val selectedUris = linkedSetOf<String>()
@@ -145,6 +148,7 @@ class DropTabService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        stopMdnsAdvertiser()
         startJob?.cancel()
         monitorJob?.cancel()
         activeSessionsJob?.cancel()
@@ -171,6 +175,18 @@ class DropTabService : Service() {
                 LocalNetworkStatus.Unavailable -> throw ServiceStartException("Kullanılabilir bir özel IPv4 yerel ağ adresi bulunamadı.")
             }
 
+            val advertiser = MdnsServiceAdvertiser(this@DropTabService, SERVER_PORT, ip)
+            mdnsAdvertiser = advertiser
+            val mdnsAvailable = withContext(Dispatchers.IO) { advertiser.startAddressResponder() }
+            if (shuttingDown.get()) {
+                stopMdnsAdvertiser()
+                return
+            }
+            val allowedHostPorts = buildSet {
+                add("$ip:$SERVER_PORT")
+                if (mdnsAvailable) add("droptab.local:$SERVER_PORT")
+            }
+
             val sessions = SessionManager()
             val sharedFiles = SharedFileRegistry()
             val storage = MediaStoreTransferStorage(this, onUriReadPermissionFailure = { uri ->
@@ -179,7 +195,7 @@ class DropTabService : Service() {
             val fileWriter = IncomingFileWriter(storage, DataStorePendingTransferStore(this))
             val newServer = DropTabServer(
                 port = SERVER_PORT,
-                allowedHostPorts = setOf("$ip:$SERVER_PORT"),
+                allowedHostPorts = allowedHostPorts,
                 bindHost = ip,
                 sessionManager = sessions,
                 sharedFiles = sharedFiles,
@@ -197,6 +213,8 @@ class DropTabService : Service() {
             server = newServer
             withContext(Dispatchers.IO) { newServer.start(wait = false) }
             if (shuttingDown.get()) return
+            withContext(Dispatchers.IO) { advertiser.registerDnsSdService() }
+            if (shuttingDown.get()) return
 
             val credentials = sessions.generatePairingCredentials()
             val running = ServiceState.Running(
@@ -206,6 +224,7 @@ class DropTabService : Service() {
                 activeSessions = sessions.activeSessions.value.size,
                 transfers = newServer.transferProgress.value,
                 qrPairToken = credentials.qrPairToken,
+                mdnsAvailable = mdnsAvailable,
             )
             mutableState.value = running
             monitorJob?.cancel()
@@ -219,6 +238,7 @@ class DropTabService : Service() {
                         activeSessions = active.size,
                         transfers = transfers,
                         qrPairToken = currentState?.qrPairToken ?: credentials.qrPairToken,
+                        mdnsAvailable = mdnsAvailable,
                     )
                 }.collect { nextState ->
                     mutableState.value = nextState
@@ -266,6 +286,7 @@ class DropTabService : Service() {
         } catch (failure: Exception) {
             val message = (failure as? ServiceStartException)?.message
                 ?: "DropTab sunucusu başlatılamadı: ${failure.message ?: "bilinmeyen hata"}"
+            stopMdnsAdvertiser()
             withContext(Dispatchers.IO) {
                 runCatching { server?.stop(0, 500) }
                 sessionManager?.close()
@@ -398,6 +419,7 @@ class DropTabService : Service() {
                 withContext(Dispatchers.IO) { activeServer?.stop(grace, timeout) }
             },
             stopService = {
+                stopMdnsAdvertiser()
                 server = null
                 sessionManager = null
                 sharedFileRegistry = null
@@ -418,6 +440,12 @@ class DropTabService : Service() {
             },
         )
         shutdownJob = serviceScope.launch { controller.shutdown() }
+    }
+
+    private fun stopMdnsAdvertiser() {
+        val advertiser = mdnsAdvertiser ?: return
+        mdnsAdvertiser = null
+        advertiser.stop()
     }
 
     private fun beginForeground() {
