@@ -1,0 +1,63 @@
+name: Build & Publish Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Decode release keystore
+        run: echo "$DROPTAB_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/droptab-upload.jks"
+        env:
+          DROPTAB_KEYSTORE_BASE64: ${{ secrets.DROPTAB_KEYSTORE_BASE64 }}
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest
+
+      - name: Build signed Release APK
+        run: ./gradlew assembleRelease
+        env:
+          DROPTAB_RELEASE_STORE_FILE: ${{ runner.temp }}/droptab-upload.jks
+          DROPTAB_RELEASE_STORE_PASSWORD: ${{ secrets.DROPTAB_RELEASE_STORE_PASSWORD }}
+          DROPTAB_RELEASE_KEY_ALIAS: ${{ secrets.DROPTAB_RELEASE_KEY_ALIAS }}
+          DROPTAB_RELEASE_KEY_PASSWORD: ${{ secrets.DROPTAB_RELEASE_KEY_PASSWORD }}
+
+      - name: Rename and verify APK signature
+        run: |
+          APK_NAME="DropTab-${{ github.ref_name }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
+          jarsigner -verify -certs "$APK_NAME" | grep -q "jar verified"
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/droptab-upload.jks"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: DropTab ${{ github.ref_name }}
+          files: DropTab-${{ github.ref_name }}.apk
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
